@@ -1,0 +1,38 @@
+{
+  "name": "taskguard",
+  "version": "1.1.0",
+  "description": "Nothing you ask gets lost: every message goes on a task list, and Claude cannot end an answer until each task is closed and checked against your exact words. A progress band and a task pane.",
+  "author": {
+    "name": "aelexea",
+    "url": "https://github.com/aelexea"
+  },
+  "license": "MIT",
+  "homepage": "https://github.com/aelexea/claude-taskguard",
+  "repository": "https://github.com/aelexea/claude-taskguard",
+  "keywords": [
+    "tasks",
+    "checklist",
+    "todo",
+    "reliability",
+    "hooks"
+  ],
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "language": {
+      "type": "string",
+      "title": "Language",
+      "description": "Language of the band, the pane and TaskGuard's messages: en or ru.",
+      "options": [
+        "en",
+        "ru"
+      ],
+      "default": "en"
+    },
+    "stopRetries": {
+      "type": "number",
+      "title": "Stop retries",
+      "description": "How many times in a row TaskGuard stops the end of an answer while nothing on the list changes, before it lets go and shows what was left open.",
+      "default": 2
+    }
+  }
+}

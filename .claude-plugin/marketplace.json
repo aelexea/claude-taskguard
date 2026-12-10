@@ -1,0 +1,15 @@
+{
+  "name": "taskguard",
+  "owner": {
+    "name": "aelexea"
+  },
+  "description": "TaskGuard for Claude Code: every request goes on a checklist, and the answer cannot end until all of it is closed.",
+  "plugins": [
+    {
+      "name": "taskguard",
+      "source": "./",
+      "description": "Every request goes on a checklist; the answer cannot end until each item is closed and checked.",
+      "version": "1.1.0"
+    }
+  ]
+}
