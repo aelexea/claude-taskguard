@@ -9,7 +9,7 @@
       "name": "taskguard",
       "source": "./",
       "description": "Every request goes on a checklist; the answer cannot end until each item is closed and checked.",
-      "version": "1.1.0"
+      "version": "1.2.0"
     }
   ]
 }

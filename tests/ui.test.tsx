@@ -95,3 +95,21 @@ test('no list yet: no band, and the pane says so', async ($, on) => {
   expect(await pane.find({ type: 'Text', text: exact(en.ui.pane.empty) })).toBeTruthy()
   await pane.unmount()
 })
+
+test('the band and the pane show waiting tasks apart from failures', async ($, on) => {
+  world(on, new Map(), 'W')
+  await $.session.start(START)
+  await say($, 'build in the background, then deploy')
+  await $.tool.call({
+    tool: TOOL,
+    ops: [{ op: 'add', id: 'R1', items: ['build', 'deploy'] }, { op: 'wait', id: 'T1,T2', on: 'b1', note: 'building' }],
+  } as never)
+  const band = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  expect((await band.find({ type: 'Text', text: exact(`2 ${en.ui.band.pending}`) }))?.text).toBe(`2 ${en.ui.band.pending}`)
+  expect(await band.find({ type: 'Text', text: exact(`2 ${en.ui.band.failed}`) })).toBeFalsy()
+  await band.unmount()
+  const pane = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await pane.find({ type: 'Text', text: exact(en.ui.pane.pendingN(2)) })).toBeTruthy()
+  expect(await pane.find({ type: 'Text', text: exact(en.ui.pane.failed) })).toBeFalsy()
+  await pane.unmount()
+})

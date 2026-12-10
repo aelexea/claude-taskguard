@@ -6,9 +6,9 @@ import { ru } from './locales/ru'
 export type Lang = 'en' | 'ru'
 export const LANGS: readonly Lang[] = ['en', 'ru']
 
-type StatusKey = 'open' | 'done' | 'ask' | 'block' | 'drop' | 'new' | 'checked' | 'none'
-type TaskKey = 'open' | 'done' | 'ask' | 'block' | 'drop'
-type ReqStateKey = 'unparsed' | 'working' | 'waiting' | 'review' | 'done' | 'none'
+type StatusKey = 'open' | 'done' | 'ask' | 'block' | 'drop' | 'wait' | 'new' | 'checked' | 'none'
+type TaskKey = 'open' | 'done' | 'ask' | 'block' | 'drop' | 'wait'
+type ReqStateKey = 'unparsed' | 'working' | 'waiting' | 'pending' | 'review' | 'done' | 'none'
 type AnswerKey = 'form' | 'refusal' | 'plan'
 type Tails = readonly string[]
 
@@ -39,6 +39,10 @@ export type Strings = {
     badOps: string
     unknownOp: (raw: string) => string
     failed: (err: string) => string
+    /** `ids` waited for `id`, which is settled now: they are back in work. */
+    resumed: (id: string, ids: string) => string
+    /** A wait points at a task that is settled already. */
+    waitOnSettled: (id: string, on: string) => string
   }
   reminder: (rid: string, tool: string, tails: Tails) => string
   resume: (tool: string, tails: Tails) => string
@@ -54,6 +58,14 @@ export type Strings = {
     leftNotSplit: (id: string, text: string) => string
     leftOpen: (id: string, text: string) => string
     leftUnchecked: (id: string, text: string) => string
+  }
+  background: {
+    /** A background process finished: what went back in work, and what still waits. */
+    finished: (ids: string, statuses: string, resumed: readonly string[], still: readonly string[], tool: string) => string
+    /** Stop: tasks waited on background work that is no longer running. */
+    staleHead: string
+    /** End-of-answer notice: tasks waiting on a process. */
+    noticeHead: string
   }
   answer: {
     label: Record<AnswerKey, string>
@@ -73,6 +85,7 @@ export type Strings = {
       waiting: (n: number) => string
       failed: string
       inWork: string
+      pending: string
       now: (text: string) => string
       list: string
       ringAlt: (done: number, total: number) => string
@@ -88,6 +101,7 @@ export type Strings = {
       inWorkN: (n: number) => string
       waitingN: (n: number) => string
       failedN: (n: number) => string
+      pendingN: (n: number) => string
       doneN: (n: number) => string
       now: string
       done: string
@@ -135,6 +149,7 @@ export const en: Strings = {
     ask: 'waiting for you',
     block: 'cannot do',
     drop: 'dropped',
+    wait: 'waiting',
     new: 'not checked',
     checked: 'checked',
     none: 'no tasks',
@@ -164,6 +179,10 @@ export const en: Strings = {
     badOps: 'needs a non-empty ops array',
     unknownOp: raw => `unknown operation: ${raw}`,
     failed: err => `TaskGuard: could not do it — ${err}`,
+    resumed: (id, ids) => `${ids} waited for ${id} — back in work now: continue ${ids.includes(',') ? 'them' : 'it'}.`,
+    waitOnSettled: (id, on) =>
+      `${id} waits for ${on}, which is closed already — it goes back in work when the next background process finishes. ` +
+      `If it waits for a particular background process, put that process's id in "on".`,
   },
   reminder: (rid, tool, tails) =>
     [
@@ -176,9 +195,12 @@ export const en: Strings = {
       'If the message cancels or changes earlier tasks — drop/reopen them and add the new ones.',
       'Close with: done (what was done and how it was checked) | ask (what you need from the person) | ' +
         'block (why you cannot) | drop (who cancelled) — each with a "note"; several tasks: "id": "T1,T2".',
+      'A task that waits for a background process or for another task is not a failure: { "op": "wait", "id": "T#", ' +
+        '"on": "<background task id or T#>", "note": "what it waits for" }. block is ONLY for a real failure. ' +
+        'When the process or that task finishes, TaskGuard puts the waiting task back in work by itself.',
       'The person reads the notes in the task pane: keep them short and plain, in the language the person writes in, ' +
         'without paths, commands or jargon. An ask is an action for them ("Send a screenshot of the pane"), not a note to yourself.',
-      `At the end: re-read the exact words of ${rid} and, if every part is closed (ask and block count as closed), { "op": "check", "id": "${rid}" }. ` +
+      `At the end: re-read the exact words of ${rid} and, if every part is closed (ask, wait and block count as closed), { "op": "check", "id": "${rid}" }. ` +
         'The answer cannot end while something is open or not checked. "done" only for what is really done and checked; ' +
         'if you cannot — block with the reason, and tell the person.',
       ...(tails.length ? ['Left over from earlier messages (do not forget; close what this message settles):', ...tails.map(x => '  ' + x)] : []),
@@ -192,8 +214,9 @@ export const en: Strings = {
     openHead: 'Open tasks — finish them (done) or honestly mark ask/block/drop:',
     reviewHead:
       'Final check: re-read the exact words and find what was missed. Missed — add it and do it. All covered — check it now: ' +
-      'a task that waits for the person (ask) or could not be done (block) counts as closed here; it stays on the list ' +
-      'and comes back with the next message, so do not repeat the question:',
+      'a task that waits for the person (ask), for a background process (wait) or could not be done (block) counts as ' +
+      'closed here; it stays on the list and comes back with the next message or when the process finishes, ' +
+      'so do not repeat the question or the waiting:',
     verbatim: (rid, text) => `  ${rid} word for word: «${text}»`,
     toolLine: tool => `Tool: ${tool} (op: add|done|ask|block|drop|none|check).`,
     waitingHead: 'TaskGuard — waiting for you / not done:',
@@ -201,6 +224,19 @@ export const en: Strings = {
     leftNotSplit: (id, text) => `${id} not split: ${text}`,
     leftOpen: (id, text) => `${id} open: ${text}`,
     leftUnchecked: (id, text) => `${id} not checked: ${text}`,
+  },
+  background: {
+    finished: (ids, statuses, resumed, still, tool) =>
+      [
+        `[TaskGuard] Background work finished: ${ids}${statuses ? ` (${statuses})` : ''}.`,
+        ...(resumed.length
+          ? ['These tasks waited for it and are back in work — continue them now, in order, then close them:', ...resumed.map(x => '  ' + x)]
+          : []),
+        ...(still.length ? ['Still waiting (leave them unless this finish settles them):', ...still.map(x => '  ' + x)] : []),
+        `If the background work failed, mark what depended on it block with the reason. Tool: ${tool}.`,
+      ].join('\n'),
+    staleHead: 'These tasks waited for background work that is no longer running — they are back in work, continue them:',
+    noticeHead: 'TaskGuard — waiting for background work:',
   },
   answer: {
     label: { form: 'answer in the question form', refusal: 'refused an action and said why', plan: 'approved a plan with edits' },
@@ -221,11 +257,12 @@ export const en: Strings = {
   },
   ui: {
     title: 'Session tasks',
-    word: { done: 'done', open: 'in progress', ask: 'waiting for you', block: 'could not do', drop: 'dropped' },
+    word: { done: 'done', open: 'in progress', ask: 'waiting for you', block: 'could not do', drop: 'dropped', wait: 'waiting' },
     reqState: {
       unparsed: 'not split',
       working: 'in progress',
       waiting: 'waiting for you',
+      pending: 'waiting',
       review: 'being checked',
       done: 'done',
       none: 'question · answered',
@@ -236,6 +273,7 @@ export const en: Strings = {
       waiting: n => `${ending(n, 'waits', 'wait')} for you`,
       failed: 'failed',
       inWork: 'in progress',
+      pending: 'waiting',
       now: text => `now: ${text}`,
       list: 'List ›',
       ringAlt: (done, total) => `${done} of ${total} done`,
@@ -251,6 +289,7 @@ export const en: Strings = {
       inWorkN: n => `○ in progress ${n}`,
       waitingN: n => `? waiting for you ${n}`,
       failedN: n => `✕ failed ${n}`,
+      pendingN: n => `◷ waiting ${n}`,
       doneN: n => `✓ done ${n}`,
       now: 'Now',
       done: 'Done',

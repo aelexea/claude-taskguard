@@ -6,10 +6,14 @@ import type { Strings } from './i18n'
 
 export const SCHEMA = 2
 
-export type TaskStatus = 'open' | 'done' | 'ask' | 'block' | 'drop'
+/**
+ * `wait` — the task waits for a background process or for another task to finish (`on` names it).
+ * It is not a failure: `block` is only for a real one.
+ */
+export type TaskStatus = 'open' | 'done' | 'ask' | 'block' | 'drop' | 'wait'
 export type ReqStatus = 'new' | 'checked' | 'none'
 
-export type Task = { id: string; req: string; text: string; status: TaskStatus; note: string }
+export type Task = { id: string; req: string; text: string; status: TaskStatus; note: string; on?: string }
 export type Req = { id: string; text: string; status: ReqStatus; note: string; ts?: string }
 export type Guard = { hash: string; noprog: number }
 export type SessionData = {
@@ -21,14 +25,17 @@ export type SessionData = {
 }
 
 export type Op = {
-  op: 'add' | 'done' | 'ask' | 'block' | 'drop' | 'reopen' | 'none' | 'check' | 'req' | 'list'
+  op: 'add' | 'done' | 'ask' | 'block' | 'drop' | 'wait' | 'reopen' | 'none' | 'check' | 'req' | 'list'
   id?: string
   items?: string[]
+  /** For wait: what the task waits for — a background task id, or a task id like T5. */
+  on?: string
   note?: string
 }
 
-export const CLOSED: ReadonlySet<TaskStatus> = new Set(['done', 'ask', 'block', 'drop'])
-const TASK_STATUSES: ReadonlySet<string> = new Set(['open', 'done', 'ask', 'block', 'drop'])
+/** Closed for the final check: done, or honestly parked (waiting for the person, failed, waiting for a process). */
+export const CLOSED: ReadonlySet<TaskStatus> = new Set(['done', 'ask', 'block', 'drop', 'wait'])
+const TASK_STATUSES: ReadonlySet<string> = new Set(['open', 'done', 'ask', 'block', 'drop', 'wait'])
 const REQ_STATUSES: ReadonlySet<string> = new Set(['new', 'checked', 'none'])
 
 /** Text prefixes of the app's own automated events: not requests of the person. */
@@ -85,6 +92,7 @@ export function upgrade(raw: unknown, session: string): SessionData {
         text: str(t.text),
         status: (TASK_STATUSES.has(status) ? status : 'open') as TaskStatus,
         note: str(t.note),
+        ...(typeof t.on === 'string' && t.on.trim() ? { on: t.on.trim() } : {}),
       })
     }
   }
@@ -288,6 +296,7 @@ export function applyOps(s: SessionData, ops: readonly Op[], now: string, t: Str
       case 'ask':
       case 'block':
       case 'drop':
+      case 'wait':
       case 'reopen': {
         if (!o.id) {
           err(t.op.needTaskId)
@@ -305,10 +314,21 @@ export function applyOps(s: SessionData, ops: readonly Op[], now: string, t: Str
           }
           task.status = o.op === 'reopen' ? 'open' : o.op
           task.note = o.op === 'reopen' ? '' : note
+          if (o.op === 'wait' && o.on?.trim()) task.on = o.on.trim()
+          else delete task.on
+          if (o.op === 'wait' && waitsOnSettledTask(s, task) && task.on) res.lines.push(t.op.waitOnSettled(task.id, task.on))
           const r = findReq(s, task.req)
           if (o.op === 'reopen' && r && r.status === 'checked') r.status = 'new'
           touched.add(task.req)
           res.changed = true
+          // a task others waited for is settled: they are back in work, and the model is told to go on
+          if (o.op === 'done' || o.op === 'drop' || o.op === 'block') {
+            const freed = resumeWaiting(s, x => x.on?.toUpperCase() === task.id.toUpperCase())
+            if (freed.length) {
+              res.lines.push(t.op.resumed(task.id, freed.map(x => x.id).join(', ')))
+              for (const x of freed) touched.add(x.req)
+            }
+          }
         }
         break
       }
@@ -396,7 +416,7 @@ export function markdown(s: SessionData, t: Strings): string {
 export function tails(s: SessionData, t: Strings): string[] {
   const lines: string[] = []
   for (const task of s.tasks) {
-    if (task.status === 'open' || task.status === 'ask' || task.status === 'block') {
+    if (task.status === 'open' || task.status === 'ask' || task.status === 'block' || task.status === 'wait') {
       lines.push(`${task.id} (${task.req}) [${t.status[task.status]}] ${task.text}${task.note ? ' — ' + task.note : ''}`)
     }
   }
@@ -411,6 +431,87 @@ export function resumeContext(s: SessionData, tool: string, t: Strings): string 
   return left.length ? t.resume(tool, left) : null
 }
 
+// ---------------------------------------------------------------- waiting for background work
+
+/** Puts waiting tasks that match back in work (`open`), and answers them. */
+export function resumeWaiting(s: SessionData, match: (task: Task) => boolean): Task[] {
+  const freed: Task[] = []
+  for (const task of s.tasks) {
+    if (task.status !== 'wait' || !match(task)) continue
+    task.status = 'open'
+    delete task.on
+    const r = s.requests.find(x => x.id === task.req)
+    if (r && r.status === 'checked') r.status = 'new'
+    freed.push(task)
+  }
+  if (freed.length) s.guard = { hash: '', noprog: 0 }
+  return freed
+}
+
+const TASK_ID = /^T\d+$/i
+
+/** Waits on a background process rather than on another task of the list. */
+function waitsOnBackground(task: Task): boolean {
+  return !task.on || !TASK_ID.test(task.on)
+}
+
+/**
+ * Waits on a task that is settled already (say, «start the build in the background», done once
+ * started): what it really waits for is that task's background work.
+ */
+function waitsOnSettledTask(s: SessionData, task: Task): boolean {
+  if (!task.on || !TASK_ID.test(task.on)) return false
+  const on = task.on.toUpperCase()
+  const target = s.tasks.find(x => x.id.toUpperCase() === on)
+  return !!target && (target.status === 'done' || target.status === 'drop' || target.status === 'block')
+}
+
+export type BackgroundDone = { ids: string[]; statuses: string[] }
+
+/** The finished background tasks a notification names (`<task-id>`, `<status>`); null when it names none. */
+export function backgroundDone(text: string): BackgroundDone | null {
+  if (!text.includes('<task-notification>')) return null
+  const ids = [...text.matchAll(/<task-id>([^<]+)<\/task-id>/g)].map(m => (m[1] ?? '').trim()).filter(Boolean)
+  const statuses = [...text.matchAll(/<status>([^<]+)<\/status>/g)].map(m => (m[1] ?? '').trim()).filter(Boolean)
+  return { ids, statuses }
+}
+
+/**
+ * A background process finished: the tasks that waited on it (by its id, or on no id at all)
+ * go back in work. Answers the context for the model, or null when no task waited.
+ */
+export function onBackgroundDone(s: SessionData, done: BackgroundDone, tool: string, t: Strings): string | null {
+  const ids = new Set(done.ids.map(x => x.toLowerCase()))
+  const freed = resumeWaiting(
+    s,
+    x => (waitsOnBackground(x) && (!x.on || ids.has(x.on.toLowerCase()))) || waitsOnSettledTask(s, x),
+  )
+  const still = s.tasks.filter(x => x.status === 'wait')
+  if (!freed.length && !still.length) return null
+  return t.background.finished(
+    done.ids.join(', ') || '?',
+    done.statuses.join(', '),
+    freed.map(x => `${x.id} (${x.req}) ${x.text}`),
+    still.map(x => `${x.id} (${x.req}) ${x.text}${x.on ? ' — ' + x.on : ''}`),
+    tool,
+  )
+}
+
+/**
+ * The Stop hook's safety net: a task waits on background work, but none is in flight any more
+ * (the notification was missed). Those tasks go back in work. `inFlight` undefined = unknown.
+ */
+export function staleWaits(s: SessionData, inFlight: readonly string[] | undefined): Task[] {
+  if (!inFlight) return []
+  const running = new Set(inFlight.map(x => x.toLowerCase()))
+  return resumeWaiting(
+    s,
+    x =>
+      (waitsOnBackground(x) && (x.on ? !running.has(x.on.toLowerCase()) : running.size === 0)) ||
+      (running.size === 0 && waitsOnSettledTask(s, x)),
+  )
+}
+
 // ---------------------------------------------------------------- the Stop decision
 
 export type StopDecision =
@@ -423,7 +524,15 @@ export type StopDecision =
  * split, a task is open or a closed request is not checked; after `limit`
  * blocks in a row with nothing changed it lets the answer end and tells the person.
  */
-export function stopDecision(s: SessionData, stopHookActive: boolean, limit: number, tool: string, t: Strings): StopDecision {
+export function stopDecision(
+  s: SessionData,
+  stopHookActive: boolean,
+  limit: number,
+  tool: string,
+  t: Strings,
+  inFlight?: readonly string[],
+): StopDecision {
+  const stale = staleWaits(s, inFlight)
   const unparsed = s.requests.filter(r => r.status === 'new' && !tasksOf(s, r.id).length)
   const open = s.tasks.filter(x => x.status === 'open')
   const unchecked = s.requests.filter(r => {
@@ -431,11 +540,16 @@ export function stopDecision(s: SessionData, stopHookActive: boolean, limit: num
     return r.status === 'new' && ts.length > 0 && ts.every(x => CLOSED.has(x.status))
   })
   const waiting = s.tasks.filter(x => x.status === 'ask' || x.status === 'block')
+  const pending = s.tasks.filter(x => x.status === 'wait')
 
   if (!unparsed.length && !open.length && !unchecked.length) {
     s.guard = { hash: '', noprog: 0 }
-    if (!waiting.length) return { kind: 'allow' }
-    return { kind: 'allow', notice: [t.stop.waitingHead, ...waiting.map(x => taskLine(x, t))].join('\n') }
+    if (!waiting.length && !pending.length) return { kind: 'allow' }
+    const notice = [
+      ...(waiting.length ? [t.stop.waitingHead, ...waiting.map(x => taskLine(x, t))] : []),
+      ...(pending.length ? [t.background.noticeHead, ...pending.map(x => taskLine(x, t) + (x.on ? ` (${x.on})` : ''))] : []),
+    ]
+    return { kind: 'allow', notice: notice.join('\n') }
   }
 
   const h = hashState(s)
@@ -452,6 +566,10 @@ export function stopDecision(s: SessionData, stopHookActive: boolean, limit: num
   }
 
   const why = [t.stop.tooEarly]
+  if (stale.length) {
+    why.push(t.background.staleHead)
+    for (const x of stale) why.push(`  ${x.id} (${x.req}): ${x.text}`)
+  }
   if (unparsed.length) {
     why.push(t.stop.notSplitHead)
     for (const r of unparsed) why.push(`  ${r.id}: ${oneLine(r.text, 300)}`)
@@ -473,25 +591,36 @@ export function stopDecision(s: SessionData, stopHookActive: boolean, limit: num
 
 // ---------------------------------------------------------------- figures for the interface
 
-export type Counts = { open: number; ask: number; block: number; done: number; drop: number; unparsed: number; total: number }
+export type Counts = {
+  open: number
+  ask: number
+  block: number
+  done: number
+  drop: number
+  wait: number
+  unparsed: number
+  total: number
+}
 
 export function count(s: { requests: readonly Req[]; tasks: readonly Task[] }): Counts {
-  const c: Counts = { open: 0, ask: 0, block: 0, done: 0, drop: 0, unparsed: 0, total: 0 }
+  const c: Counts = { open: 0, ask: 0, block: 0, done: 0, drop: 0, wait: 0, unparsed: 0, total: 0 }
   for (const x of s.tasks) c[TASK_STATUSES.has(x.status) ? x.status : 'open'] += 1
   for (const r of s.requests) {
     if (r.status === 'new' && !s.tasks.some(x => x.req === r.id)) c.unparsed += 1
   }
-  c.total = c.open + c.ask + c.block + c.done + c.unparsed
+  c.total = c.open + c.ask + c.block + c.done + c.wait + c.unparsed
   return c
 }
 
-export type ReqState = 'unparsed' | 'working' | 'waiting' | 'review' | 'done' | 'none'
+export type ReqState = 'unparsed' | 'working' | 'waiting' | 'pending' | 'review' | 'done' | 'none'
 
 export function reqState(r: Req, ts: readonly Task[]): ReqState {
   if (r.status === 'none') return 'none'
   if (ts.length === 0) return 'unparsed'
   if (ts.some(x => x.status === 'open')) return 'working'
-  if (ts.some(x => x.status === 'ask' || x.status === 'block')) return 'waiting'
+  if (ts.some(x => x.status === 'ask')) return 'waiting'
+  if (ts.some(x => x.status === 'wait')) return 'pending'
+  if (ts.some(x => x.status === 'block')) return 'waiting'
   if (r.status === 'new') return 'review'
   return 'done'
 }

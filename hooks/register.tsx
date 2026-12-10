@@ -16,6 +16,8 @@ import type { EngineInterface, Register } from 'claude-code'
 import {
   addRequest,
   answerReminder,
+  backgroundDone,
+  onBackgroundDone,
   answerRequestText,
   applyOps,
   feedbackAnswer,
@@ -46,7 +48,7 @@ import { PANE, registerUi } from '../src/ui'
 
 const OWN_COMMANDS = ['tg', 'taskguard'] as const
 const TOOL = 'mcp__taskguard__tasks'
-const OPS = ['add', 'done', 'ask', 'block', 'drop', 'reopen', 'none', 'check', 'req', 'list'] as const
+const OPS = ['add', 'done', 'ask', 'block', 'drop', 'wait', 'reopen', 'none', 'check', 'req', 'list'] as const
 
 // The same references as in src/ui.tsx: state is keyed by plugin and key, so both files share it.
 const snap = atom({ plugin: 'taskguard', key: 'snap' } as const, null)
@@ -58,6 +60,8 @@ const TOOL_DESCRIPTION = [
   'with an honest status and a short plain-language note the person will read, and check each request against',
   'its exact words before ending the answer. Several operations in one call.',
   'ops: add {id:R#, items:[task texts]} | done/ask/block/drop {id:"T1" or "T1,T2", note} | reopen {id} |',
+  'wait {id, note, on: background task id or T#} for a task that waits for a background process or another task —',
+  'it is not a failure (block is only for a real failure); TaskGuard puts it back in work when that finishes |',
   'none {id:R#, note: why the message holds no task} | check {id:R#} | req {items:[text]} records a message the hook missed |',
   'list shows everything.',
 ].join(' ')
@@ -76,9 +80,10 @@ const TOOL_SCHEMA = {
         required: ['op'],
         properties: {
           op: { type: 'string', enum: [...OPS] },
-          id: { type: 'string', description: 'R# for add/none/check, T# or "T1,T2" for done/ask/block/drop/reopen' },
+          id: { type: 'string', description: 'R# for add/none/check, T# or "T1,T2" for done/ask/block/drop/wait/reopen' },
+          on: { type: 'string', description: 'for wait: the background task id, or the task (T#) it waits for' },
           items: { type: 'array', items: { type: 'string' }, description: 'task texts for add; message text for req' },
-          note: { type: 'string', description: 'plain-language note the person reads; required for done/ask/block/drop/none' },
+          note: { type: 'string', description: 'plain-language note the person reads; required for done/ask/block/drop/wait/none' },
         },
       },
     },
@@ -136,6 +141,7 @@ function parseOps(input: unknown, t: Strings): Op[] | string {
       ...(typeof o.id === 'string' ? { id: o.id } : {}),
       ...(Array.isArray(o.items) ? { items: o.items.filter((x): x is string => typeof x === 'string') } : {}),
       ...(typeof o.note === 'string' ? { note: o.note } : {}),
+      ...(typeof o.on === 'string' ? { on: o.on } : {}),
     })
   }
   return out
@@ -207,6 +213,18 @@ export const register: Register = (on, options) => {
     let context: string | null = null
     try {
       if (!(await inactive($))) {
+        // A background process finished: not a request, but the tasks that waited for it go back
+        // in work, and the model is told to continue them.
+        const done = e.origin?.kind === 'task-notification' || e.text.includes('<task-notification>') ? backgroundDone(e.text) : null
+        if (done) {
+          const s = await currentSession($)
+          const ctx = onBackgroundDone(s, done, TOOL, t)
+          if (ctx) {
+            await saveSession($, s, t)
+            await publish($, s)
+            context = ctx
+          }
+        }
         const text = requestText(
           {
             text: e.text,
@@ -241,7 +259,8 @@ export const register: Register = (on, options) => {
       if (!(await inactive($))) {
         const s = await currentSession($)
         if (s.requests.length) {
-          const d = stopDecision(s, e.stop_hook_active, limit, TOOL, t)
+          const inFlight = Array.isArray(e.background_tasks) ? e.background_tasks.map(b => b.id) : undefined
+          const d = stopDecision(s, e.stop_hook_active, limit, TOOL, t, inFlight)
           await saveSession($, s, t)
           if (d.kind === 'block') block = d.reason
           else if (d.notice) notice = d.notice

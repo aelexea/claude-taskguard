@@ -1,6 +1,6 @@
 {
   "name": "taskguard",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Nothing you ask gets lost: every message goes on a task list, and Claude cannot end an answer until each task is closed and checked against your exact words. A progress band and a task pane.",
   "author": {
     "name": "aelexea",

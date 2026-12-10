@@ -14,8 +14,12 @@ and Claude cannot end an answer until each task is closed and checked against yo
 - **Has Claude split each message into tasks** right away — one per request, "also" and "later" included.
 - **Stops the answer from ending** while anything is not split, open or not checked. At the end it shows Claude
   your exact words next to its tasks, so it finds what it missed.
-- **Honest statuses:** done · needs your answer · could not do (with the reason) · dropped. Whatever waits for you
-  or failed is carried into every next message until it is closed.
+- **Honest statuses:** done · needs your answer · waiting (for a background process or another task) ·
+  could not do (with the reason, only for a real failure) · dropped. Whatever waits for you, waits for work or failed
+  is carried into every next message until it is closed.
+- **Knows about background work:** a task that waits for a background process or another task is marked
+  *waiting*, not failed. When the process finishes, or the task it waited for is closed, TaskGuard puts it back in work
+  by itself and has Claude continue; if a notice of the finish is missed, the end-of-answer check catches it.
 - **Never loops forever:** after a few blocks in a row with nothing changing, it lets the answer end and shows you
   what was left open — nothing disappears silently.
 - **Survives compaction:** after `/compact` or a resumed session, the open items go back to Claude.
@@ -81,11 +85,13 @@ Claude gets a tool, `tasks` (`mcp__taskguard__tasks`), with several operations p
   { "op": "add",   "id": "R3", "items": ["Write the report", "Fix the README"] },
   { "op": "done",  "id": "T7", "note": "Report is ready, numbers checked" },
   { "op": "ask",   "id": "T8", "note": "Send an example of the layout" },
+  { "op": "wait",  "id": "T9", "on": "b3k2x", "note": "The build runs in the background" },
   { "op": "check", "id": "R3" }
 ] }
 ```
 
-Operations: `add`, `done`, `ask`, `block`, `drop`, `reopen`, `none` (the message holds no task), `check`
+Operations: `add`, `done`, `ask`, `block` (a real failure only), `wait` (waits for a background process or a task, named
+in `on`), `drop`, `reopen`, `none` (the message holds no task), `check`
 (checked against the words), `req` (record a message the hook missed), `list`. You see the notes in the pane.
 The tool only edits TaskGuard's own list, so it does not ask for permission at every step.
 The full protocol is in the skill [`skills/protocol/SKILL.md`](skills/protocol/SKILL.md).

@@ -21,6 +21,7 @@ const HEX: Record<Kind, string> = {
   ask: '#58A6FF',
   block: '#F2645A',
   drop: '#8B949E',
+  wait: '#A371F7',
 }
 // Text colours are theme keys, so they follow the light/dark theme.
 const TONE: Record<Kind, string> = {
@@ -29,8 +30,9 @@ const TONE: Record<Kind, string> = {
   ask: 'suggestion',
   block: 'error',
   drop: 'inactive',
+  wait: 'planMode',
 }
-const GLYPH: Record<Kind, string> = { done: '✓', open: '○', ask: '?', block: '✕', drop: '–' }
+const GLYPH: Record<Kind, string> = { done: '✓', open: '○', ask: '?', block: '✕', drop: '–', wait: '◷' }
 
 function kindOf(t: TgTask): Kind {
   return t.status in HEX ? t.status : 'open'
@@ -40,6 +42,7 @@ const REQ_TONE: Record<ReqState, string> = {
   unparsed: 'warning',
   working: 'warning',
   waiting: 'suggestion',
+  pending: 'planMode',
   review: 'warning',
   done: 'success',
   none: 'inactive',
@@ -61,6 +64,9 @@ function iconSvg(kind: Kind, px: number): string {
       return `${open}<circle cx="8" cy="8" r="7.5" fill="${c}"/><path d="M5.5 5.5l5 5M10.5 5.5l-5 5" stroke="#fff" stroke-width="1.8" stroke-linecap="round"/></svg>`
     case 'drop':
       return `${open}<circle cx="8" cy="8" r="6.4" fill="none" stroke="${c}" stroke-width="1.6"/><path d="M5.2 8h5.6" stroke="${c}" stroke-width="1.6" stroke-linecap="round"/></svg>`
+    case 'wait':
+      // an hourglass in a ring: waiting for a process, not a failure
+      return `${open}<circle cx="8" cy="8" r="7.5" fill="${c}"/><path d="M5.6 4.4h4.8M5.6 11.6h4.8M6.1 4.6c0 2 3.8 2.2 3.8 3.4S6.1 9.4 6.1 11.4M9.9 4.6c0 2-3.8 2.2-3.8 3.4s3.8 1.4 3.8 3.4" fill="none" stroke="#fff" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>`
   }
 }
 
@@ -102,7 +108,7 @@ export function registerUi(on: Parameters<Register>[0], t: Strings): void {
     const showWords = cols >= 56
     const current = s.tasks.find(t => kindOf(t) === 'open')
     const inWork = c.open + c.unparsed
-    const allDone = inWork === 0 && c.ask === 0 && c.block === 0
+    const allDone = inWork === 0 && c.ask === 0 && c.block === 0 && c.wait === 0
 
     const chip = (kind: Kind, n: number, word: string, strong = false) => (
       <Box flexDirection="row" gap="xs" alignItems="center" flexShrink={0}>
@@ -139,6 +145,7 @@ export function registerUi(on: Parameters<Register>[0], t: Strings): void {
         ) : null}
         {c.ask > 0 ? chip('ask', c.ask, t.ui.band.waiting(c.ask), true) : null}
         {c.block > 0 ? chip('block', c.block, t.ui.band.failed) : null}
+        {c.wait > 0 ? chip('wait', c.wait, t.ui.band.pending) : null}
         {inWork > 0 ? chip('open', inWork, t.ui.band.inWork) : null}
         <Box flexGrow={1} flexShrink={1} minWidth={0}>
           {showNow && current ? (
@@ -357,6 +364,7 @@ export function registerUi(on: Parameters<Register>[0], t: Strings): void {
             ) : null}
             {c.ask > 0 ? <Text size="caption" color="suggestion">{t.ui.pane.waitingN(c.ask)}</Text> : null}
             {c.block > 0 ? <Text size="caption" color="error">{t.ui.pane.failedN(c.block)}</Text> : null}
+            {c.wait > 0 ? <Text size="caption" color={TONE.wait}>{t.ui.pane.pendingN(c.wait)}</Text> : null}
             <Text size="caption" color="success">{t.ui.pane.doneN(c.done)}</Text>
           </Box>
         </Box>

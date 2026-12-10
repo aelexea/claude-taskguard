@@ -4,6 +4,9 @@ import {
   addRequest,
   answerReminder,
   applyOps,
+  backgroundDone,
+  onBackgroundDone,
+  staleWaits,
   count,
   emptySession,
   feedbackAnswer,
@@ -154,4 +157,118 @@ test('languages: English by default, Russian on request, every phrase present in
     Object.entries(o).flatMap(([k, v]) => (v && typeof v === 'object' ? keys(v, `${prefix}${k}.`) : [`${prefix}${k}`]))
   expect(keys(ru).sort()).toEqual(keys(en).sort())
   expect(ru.ui.band.waiting(1)).not.toBe(en.ui.band.waiting(1))
+})
+
+test('wait: parked, not failed; closed for the check; listed separately when the answer ends', async () => {
+  const s = emptySession('S')
+  addRequest(s, 'Build it in the background, then write the report', NOW)
+  applyOps(s, [{ op: 'add', id: 'R1', items: ['build', 'report'] }], NOW, en)
+  expect(applyOps(s, [{ op: 'wait', id: 'T1' }], NOW, en).errors[0]).toContain(en.op.needNote)
+  applyOps(
+    s,
+    [
+      { op: 'wait', id: 'T1', on: 'bg42', note: 'the build runs in the background' },
+      { op: 'wait', id: 'T2', on: 'T1', note: 'needs the build' },
+      { op: 'check', id: 'R1' },
+    ],
+    NOW,
+    en,
+  )
+  expect(s.tasks.map(x => `${x.status}:${x.on ?? ''}`).join(',')).toBe('wait:bg42,wait:T1')
+  expect(s.requests[0]?.status).toBe('checked')
+  expect(count(s).wait).toBe(2)
+  expect(count(s).block).toBe(0)
+  expect(tails(s, en)).toContain(`T1 (R1) [${en.status.wait}] build — the build runs in the background`)
+  const end = stopDecision(s, false, 2, T, en, ['bg42'])
+  expect(end.kind).toBe('allow')
+  expect(end.kind === 'allow' && end.notice).toContain(en.background.noticeHead)
+  expect(end.kind === 'allow' && end.notice).not.toContain(en.stop.waitingHead)
+})
+
+test('a settled task puts the tasks that waited for it back in work', async () => {
+  const s = emptySession('S')
+  addRequest(s, 'A then B', NOW)
+  applyOps(s, [{ op: 'add', id: 'R1', items: ['A', 'B', 'C'] }, { op: 'wait', id: 'T2,T3', on: 'T1', note: 'after A' }], NOW, en)
+  const r = applyOps(s, [{ op: 'done', id: 'T1', note: 'A is done' }], NOW, en)
+  expect(r.lines.join('\n')).toContain(en.op.resumed('T1', 'T2, T3'))
+  expect(s.tasks.map(x => x.status).join(',')).toBe('done,open,open')
+  expect(s.tasks[1]?.on).toBeUndefined()
+  // a real failure upstream also hands the dependents back, so they get an honest status too
+  addRequest(s, 'D after E', NOW)
+  applyOps(s, [{ op: 'add', id: 'R2', items: ['E', 'D'] }, { op: 'wait', id: 'T5', on: 't4', note: 'after E' }], NOW, en)
+  applyOps(s, [{ op: 'block', id: 'T4', note: 'E failed: the server is down' }], NOW, en)
+  expect(s.tasks[4]?.status).toBe('open')
+})
+
+test('a finished background process resumes what waited for it, and only that', async () => {
+  const s = emptySession('S')
+  addRequest(s, 'two builds', NOW)
+  applyOps(
+    s,
+    [
+      { op: 'add', id: 'R1', items: ['build A', 'build B', 'deploy'] },
+      { op: 'wait', id: 'T1', on: 'bgA', note: 'A builds' },
+      { op: 'wait', id: 'T2', on: 'bgB', note: 'B builds' },
+      { op: 'wait', id: 'T3', on: 'T2', note: 'needs B' },
+    ],
+    NOW,
+    en,
+  )
+  const note = '<task-notification>\n<task-id>bgA</task-id>\n<status>completed</status>\n</task-notification>'
+  expect(backgroundDone('hello')).toBeNull()
+  expect(backgroundDone(note)).toEqual({ ids: ['bgA'], statuses: ['completed'] })
+  const ctx = onBackgroundDone(s, backgroundDone(note)!, T, en)
+  expect(ctx).toContain('bgA (completed)')
+  expect(ctx).toContain('T1 (R1) build A')
+  expect(s.tasks.map(x => x.status).join(',')).toBe('open,wait,wait')
+  // nothing waits: no context at all
+  const quiet = emptySession('Q')
+  expect(onBackgroundDone(quiet, { ids: ['x'], statuses: [] }, T, en)).toBeNull()
+})
+
+test('stop safety net: a wait whose background work is gone goes back in work', async () => {
+  const s = emptySession('S')
+  addRequest(s, 'build then test', NOW)
+  applyOps(
+    s,
+    [{ op: 'add', id: 'R1', items: ['build', 'test'] }, { op: 'wait', id: 'T1', on: 'bg1', note: 'building' }, { op: 'wait', id: 'T2', on: 'T1', note: 'after build' }],
+    NOW,
+    en,
+  )
+  expect(staleWaits(s, undefined).length).toBe(0) // unknown: leave it
+  expect(staleWaits(s, ['bg1']).length).toBe(0) // still running
+  const d = stopDecision(s, false, 2, T, en, [])
+  expect(d.kind).toBe('block')
+  expect(d.kind === 'block' && d.reason).toContain(en.background.staleHead)
+  expect(s.tasks.map(x => x.status).join(',')).toBe('open,wait') // T2 still waits for T1, not for a process
+})
+
+test('compatibility: old registries without wait still load; wait and on survive a reload', async () => {
+  const old = upgrade({ requests: [{ id: 'R1', text: 'x', status: 'new' }], tasks: [{ id: 'T1', req: 'R1', text: 't', status: 'block', note: 'n' }] }, 'o')
+  expect(old.tasks[0]?.status).toBe('block')
+  expect(old.tasks[0]?.on).toBeUndefined()
+  const again = upgrade(
+    { requests: [{ id: 'R1', text: 'x', status: 'new' }], tasks: [{ id: 'T1', req: 'R1', text: 't', status: 'wait', note: 'n', on: 'bg9' }] },
+    'o',
+  )
+  expect(again.tasks[0]?.status).toBe('wait')
+  expect(again.tasks[0]?.on).toBe('bg9')
+})
+
+test('a wait on a task that is closed already resumes when the background work finishes', async () => {
+  const s = emptySession('S')
+  addRequest(s, 'start the build in the background, then report', NOW)
+  applyOps(s, [{ op: 'add', id: 'R1', items: ['start the build', 'report'] }, { op: 'done', id: 'T1', note: 'started in the background' }], NOW, en)
+  const r = applyOps(s, [{ op: 'wait', id: 'T2', on: 'T1', note: 'needs the build output' }], NOW, en)
+  expect(r.lines.join('\n')).toContain(en.op.waitOnSettled('T2', 'T1'))
+  expect(s.tasks[1]?.status).toBe('wait')
+  const ctx = onBackgroundDone(s, { ids: ['b9'], statuses: ['completed'] }, T, en)
+  expect(ctx).toContain('T2 (R1) report')
+  expect(s.tasks[1]?.status).toBe('open')
+  // and the stop safety net does the same when no background work is in flight
+  const s2 = emptySession('S2')
+  addRequest(s2, 'x', NOW)
+  applyOps(s2, [{ op: 'add', id: 'R1', items: ['launch', 'after'] }, { op: 'done', id: 'T1', note: 'launched' }, { op: 'wait', id: 'T2', on: 'T1', note: 'after it' }], NOW, en)
+  expect(staleWaits(s2, ['still-running']).length).toBe(0)
+  expect(staleWaits(s2, []).map(x => x.id)).toEqual(['T2'])
 })

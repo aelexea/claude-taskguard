@@ -3,6 +3,20 @@
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [Semantic Versioning](https://semver.org/).
 
+## [1.2.0] — 2026-12-11
+
+### Added
+- The `wait` status ("waiting"): a task that waits for a background process or for another task, named in `on`.
+  It is not a failure and does not stop the answer from ending; the band and the pane show it apart, in its own colour.
+- When a background process finishes, the tasks that waited for it go back in work by themselves and Claude is told
+  to continue them. When a task others waited for is closed, they go back in work too.
+- A safety net at the end of an answer: a waiting task whose background work is no longer running goes back in work.
+
+### Changed
+- `block` (red, "could not do") is now meant only for a real failure; the guidance says so.
+- `ask`, `wait` and `block` count as closed for the final check, so Claude checks the request instead of repeating
+  that it is still waiting.
+
 ## [1.1.0] — 2026-12-11
 
 ### Added

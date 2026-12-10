@@ -23,11 +23,15 @@ The TaskGuard mod, on its own, without the model:
 2. After an answer given another way (form, refusal, edited plan): pull out NEW requirements (`add`),
    close the asks it answers (`done`), bring back what it changes (`reopen`), drop what it makes unneeded.
 3. While working: `done` — only for what is really done and checked; `ask` — the person's answer is needed
-   (and ask it in the reply); `block` — cannot do it yourself (and say so); `drop` — the person cancelled it.
+   (and ask it in the reply); `wait` — it waits for a background process or another task, named in `on`
+   (`{ "op": "wait", "id": "T3", "on": "<background task id or T#>", "note": "…" }`) — not a failure;
+   `block` — ONLY a real failure you cannot get past (and say so); `drop` — the person cancelled it.
    Each with a `note`. Several tasks at once: `"id": "T1,T2"`.
 4. At the end: re-read the exact words of each `R#`; anything missed — `add` and do it; all closed —
    `{ "op": "check", "id": "R5" }`.
-5. `ask`/`block` do not stop the turn from ending, but they are carried into every next message until `done`/`drop`.
+5. `ask`/`wait`/`block` count as closed for the check and do not stop the turn from ending; they are carried into
+   every next message until `done`/`drop`. When the background process finishes, or the task a `wait` names is
+   closed, TaskGuard puts the waiting task back in work and tells you to continue it — do that right away.
 6. A message the mod did not record: `{ "op": "req", "items": ["text"] }`. The whole list: `{ "op": "list" }`.
 
 The person reads the notes (`note`) in the pane: short and plain, in the person's language, without paths,

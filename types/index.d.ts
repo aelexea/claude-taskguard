@@ -1,8 +1,8 @@
 // TaskGuard's state contract. Self-contained by rule: these shapes mirror src/core.ts (Req, Task).
 
-export type TgTaskStatus = 'open' | 'done' | 'ask' | 'block' | 'drop'
+export type TgTaskStatus = 'open' | 'done' | 'ask' | 'block' | 'drop' | 'wait'
 export type TgReqStatus = 'new' | 'checked' | 'none'
-export type TgTask = { id: string; req: string; text: string; status: TgTaskStatus; note: string }
+export type TgTask = { id: string; req: string; text: string; status: TgTaskStatus; note: string; on?: string }
 export type TgReq = { id: string; text: string; status: TgReqStatus; note: string; ts?: string }
 export type TgSnap = { requests: TgReq[]; tasks: TgTask[] }
 

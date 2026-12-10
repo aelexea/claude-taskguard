@@ -226,3 +226,45 @@ test('with language ru the model and the person get the Russian phrases', { opti
   expect(r.context?.join('\n')).toContain(ru.reminder('R1', TOOL, []).split('\n')[0] ?? '')
   expect((await $.classic.Stop({ stop_hook_active: false })).block).toContain(ru.stop.notSplitHead)
 })
+
+test('a background process finishing puts its waiting tasks back in work and tells the model', async ($, on) => {
+  const files = new Map<string, string>()
+  world(on, files)
+  await $.session.start(START)
+  await say($, 'Build in the background, then deploy')
+  await $.tool.call({
+    tool: TOOL,
+    ops: [
+      { op: 'add', id: 'R1', items: ['build', 'deploy'] },
+      { op: 'wait', id: 'T1', on: 'b77', note: 'building in the background' },
+      { op: 'wait', id: 'T2', on: 'T1', note: 'needs the build' },
+      { op: 'check', id: 'R1' },
+    ],
+  } as never)
+  // waiting is not a failure: the answer may end while the process runs
+  expect((await $.classic.Stop({ stop_hook_active: false, background_tasks: [{ id: 'b77', type: 'shell', status: 'running', description: 'build' }] } as never)).block).toBeUndefined()
+
+  const r = await say($, '<task-notification>\n<task-id>b77</task-id>\n<status>completed</status>\n</task-notification>')
+  expect(reg(files)?.requests.length).toBe(1) // the notification is not a request
+  expect(r.context?.join('\n')).toContain('b77 (completed)')
+  expect(reg(files)?.tasks.map(x => x.status).join(',')).toBe('open,wait')
+  // the resumed task must be finished before the answer ends
+  expect((await $.classic.Stop({ stop_hook_active: false, background_tasks: [] } as never)).block).toContain(en.stop.openHead)
+  const out = await $.tool.call({ tool: TOOL, ops: [{ op: 'done', id: 'T1', note: 'built' }] } as never)
+  expect(JSON.stringify(out)).toContain('back in work')
+  expect(reg(files)?.tasks.map(x => x.status).join(',')).toBe('done,open')
+})
+
+test('a missed notification: the answer cannot end while a wait has no running process', async ($, on) => {
+  const files = new Map<string, string>()
+  world(on, files)
+  await $.session.start(START)
+  await say($, 'Run the slow job and summarise it')
+  await $.tool.call({
+    tool: TOOL,
+    ops: [{ op: 'add', id: 'R1', items: ['slow job'] }, { op: 'wait', id: 'T1', on: 'job1', note: 'running' }, { op: 'check', id: 'R1' }],
+  } as never)
+  const d = await $.classic.Stop({ stop_hook_active: false, background_tasks: [] } as never)
+  expect(d.block).toContain(en.background.staleHead)
+  expect(reg(files)?.tasks[0]?.status).toBe('open')
+})
